@@ -2,10 +2,8 @@ name: Recolección de Telegram para Lag
 
 on:
   schedule:
-    - cron: '45 14 * * *'
-  push:
-    branches: [main]
-    paths: ['.github/workflows/resumen.yml']
+    # Starts at 3:15 AM Pacific in winter / 4:15 AM in summer.
+    - cron: '15 11 * * *'
   workflow_dispatch:
 
 concurrency:
