@@ -1,0 +1,58 @@
+name: Telegram bot isolated read-only preflight
+on:
+  push:
+    branches: [prueba-reenvio-privado]
+    paths: ['.github/workflows/telegram-bot-preflight.yml']
+permissions: {}
+jobs:
+  inspect:
+    if: github.repository == 'davidguesa7/-rtnoticias'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Install Telegram client
+        run: python3 -m pip install 'Telethon==1.42.0' --disable-pip-version-check --quiet
+      - name: Check public source visibility without sending messages
+        shell: bash
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          RT_BOT_TOKEN: ${{ secrets.RT_BOT_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import asyncio, os, re
+          from telethon import TelegramClient, functions, types
+          from telethon.errors import RPCError
+          from telethon.sessions import MemorySession
+
+          async def main():
+              key, app_id, app_hash = [os.getenv(k, '') for k in ('RT_BOT_TOKEN', 'TG_API_ID', 'TG_API_HASH')]
+              if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', key) or not app_id.isdigit() or not app_hash:
+                  print('PREFLIGHT_MISSING_CONFIGURATION')
+                  return
+              client = TelegramClient(MemorySession(), int(app_id), app_hash, connection_retries=0, request_retries=0, flood_sleep_threshold=0)
+              try:
+                  await client.start(bot_token=key)
+                  me = await client.get_me()
+                  if not me.bot or (me.username or '').lower() != 'luisguesa7bot':
+                      print('PREFLIGHT_WRONG_BOT')
+                      return
+                  source = await client.get_entity('rtnoticias')
+                  if not isinstance(source, types.Channel) or (source.username or '').lower() != 'rtnoticias':
+                      print('PREFLIGHT_WRONG_SOURCE')
+                      return
+                  if source.noforwards or source.restricted:
+                      print('PREFLIGHT_SOURCE_RESTRICTED')
+                      return
+                  result = await client(functions.channels.GetMessagesRequest(source, [147582, 147594]))
+                  public_posts = [m for m in result.messages if isinstance(m, types.Message) and not m.noforwards]
+                  print('PREFLIGHT_POSTS_VISIBLE' if public_posts else 'PREFLIGHT_POSTS_UNAVAILABLE')
+              except RPCError as err:
+                  print('PREFLIGHT_TELEGRAM_' + type(err).__name__)
+              except Exception as err:
+                  print('PREFLIGHT_ERROR_' + type(err).__name__)
+              finally:
+                  await client.disconnect()
+
+          asyncio.run(main())
+          PY
