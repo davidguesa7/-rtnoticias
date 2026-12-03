@@ -31,26 +31,32 @@ jobs:
                   print('PREFLIGHT_MISSING_CONFIGURATION')
                   return
               client = TelegramClient(MemorySession(), int(app_id), app_hash, connection_retries=0, request_retries=0, flood_sleep_threshold=0)
+              stage = 'AUTH'
               try:
                   await client.start(bot_token=key)
+                  stage = 'IDENTITY'
                   me = await client.get_me()
                   if not me.bot or (me.username or '').lower() != 'luisguesa7bot':
                       print('PREFLIGHT_WRONG_BOT')
                       return
-                  source = await client.get_entity('rtnoticias')
+                  stage = 'SOURCE'
+                  resolved = await client(functions.contacts.ResolveUsernameRequest(username='rtnoticias'))
+                  source = next((chat for chat in resolved.chats if isinstance(chat, types.Channel) and (chat.username or '').lower() == 'rtnoticias'), None)
                   if not isinstance(source, types.Channel) or (source.username or '').lower() != 'rtnoticias':
                       print('PREFLIGHT_WRONG_SOURCE')
                       return
                   if source.noforwards or source.restricted:
                       print('PREFLIGHT_SOURCE_RESTRICTED')
                       return
-                  result = await client(functions.channels.GetMessagesRequest(source, [147582, 147594]))
+                  stage = 'POSTS'
+                  peer = types.InputChannel(source.id, source.access_hash)
+                  result = await client(functions.channels.GetMessagesRequest(peer, [types.InputMessageID(147582), types.InputMessageID(147594)]))
                   public_posts = [m for m in result.messages if isinstance(m, types.Message) and not m.noforwards]
                   print('PREFLIGHT_POSTS_VISIBLE' if public_posts else 'PREFLIGHT_POSTS_UNAVAILABLE')
               except RPCError as err:
-                  print('PREFLIGHT_TELEGRAM_' + type(err).__name__)
+                  print('PREFLIGHT_TELEGRAM_' + stage + '_' + type(err).__name__)
               except Exception as err:
-                  print('PREFLIGHT_ERROR_' + type(err).__name__)
+                  print('PREFLIGHT_ERROR_' + stage + '_' + type(err).__name__)
               finally:
                   await client.disconnect()
 
