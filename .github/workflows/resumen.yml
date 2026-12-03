@@ -1,12 +1,19 @@
 name: Prueba de extracción para Lag
 
 on:
+  push:
+    branches: [prueba-boletin-lag]
+    paths: ['.github/workflows/resumen.yml']
   workflow_dispatch:
     inputs:
       after_id:
         description: Último ID ya procesado (vacío usa el cursor del repositorio)
         required: false
         type: string
+
+concurrency:
+  group: prueba-boletin-lag
+  cancel-in-progress: false
 
 permissions:
   contents: read
