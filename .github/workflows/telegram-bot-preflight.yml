@@ -30,7 +30,7 @@ jobs:
               if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', key) or not app_id.isdigit() or not app_hash:
                   print('PREFLIGHT_MISSING_CONFIGURATION')
                   return
-              client = TelegramClient(MemorySession(), int(app_id), app_hash, connection_retries=0, request_retries=0, flood_sleep_threshold=0)
+              client = TelegramClient(MemorySession(), int(app_id), app_hash, connection_retries=1, request_retries=2, flood_sleep_threshold=0)
               stage = 'AUTH'
               try:
                   await client.start(bot_token=key)
@@ -56,7 +56,8 @@ jobs:
               except RPCError as err:
                   print('PREFLIGHT_TELEGRAM_' + stage + '_' + type(err).__name__)
               except Exception as err:
-                  print('PREFLIGHT_ERROR_' + stage + '_' + type(err).__name__)
+                  reason = 'RETRY_LIMIT' if 'unsuccessful' in str(err).lower() else 'OTHER'
+                  print('PREFLIGHT_ERROR_' + stage + '_' + type(err).__name__ + '_' + reason)
               finally:
                   await client.disconnect()
 
