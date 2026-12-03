@@ -1,0 +1,30 @@
+name: RT native private delivery
+on:
+  push:
+    branches: [prueba-reenvio-privado]
+    paths: ['telegram-delivery/dispatch.json']
+permissions:
+  contents: read
+concurrency:
+  group: rt-native-private-delivery
+  cancel-in-progress: false
+jobs:
+  forward:
+    if: github.repository == 'davidguesa7/-rtnoticias' && github.run_attempt == 1 && github.event.deleted == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Validate plan logic offline
+        run: python3 telegram_delivery.py --selftest
+      - name: Install Telegram client
+        run: python3 -m pip install 'Telethon==1.42.0' --disable-pip-version-check --quiet
+      - name: Deliver only the reviewed originals
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          RT_BOT_TOKEN: ${{ secrets.RT_BOT_TOKEN }}
+          RT_PRIVATE_CHAT_ID: ${{ secrets.RT_PRIVATE_CHAT_ID }}
+        run: python3 telegram_delivery.py
