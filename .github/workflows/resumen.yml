@@ -1,48 +1,67 @@
-name: Resumen Telegram RT
+name: Recolección de Telegram para Lag
 
 on:
   schedule:
-    # Corre todos los días a las 6:45 AM hora de California (14:45 UTC)
     - cron: '45 14 * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/resumen.yml']
   workflow_dispatch:
+
+concurrency:
+  group: recoleccion-telegram-lag-main
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
-  run-python:
+  export:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 12
     steps:
-      - name: Descargar repositorio
-        uses: actions/checkout@v4
-
-      - name: Configurar Python
-        uses: actions/setup-python@v5
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-
-      - name: Instalar librerías
-        run: pip install -r requirements.txt
-
-      - name: Validar sintaxis de Python
-        run: python -m py_compile main.py
-
-      - name: Ejecutar script de extracción
+      - name: Instalar el cliente de Telegram
+        run: python -m pip install -r requirements.txt
+      - name: Exportar y cifrar las publicaciones
         env:
           TG_API_ID: ${{ secrets.TG_API_ID }}
           TG_API_HASH: ${{ secrets.TG_API_HASH }}
           TG_SESSION: ${{ secrets.TG_SESSION }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: python main.py
-
-      - name: Guardar cambios del resumen diario
+        shell: bash
         run: |
-          git config --global user.name "github-actions[bot]"
-          git config --global user.email "github-actions[bot]@users.noreply.github.com"
-          git add ultimo_id.txt resumen_hoy.txt
-          if ! git diff --cached --quiet; then
-            git commit -m "Actualización del resumen diario"
-            git push
-          else
-            echo "No hay cambios en el cursor ni en el resumen; no se crea ningún commit."
-          fi
+          set -euo pipefail
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          after="$(tr -d '[:space:]' < ultimo_id.txt)"
+          python main.py --after-id "$after" --output "$work/publicaciones.json" --metadata "$RUNNER_TEMP/captura-lag.json"
+          openssl cms -encrypt -binary -aes-256-gcm -in "$work/publicaciones.json" \
+            -outform DER -out "$RUNNER_TEMP/publicaciones.cms" -recip lag-recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+      - name: Guardar el archivo cifrado
+        id: archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: publicaciones-telegram-cifradas
+          path: ${{ runner.temp }}/publicaciones.cms
+          if-no-files-found: error
+          retention-days: 14
+      - name: Registrar el lote y avanzar el cursor
+        env:
+          ARTIFACT_ID: ${{ steps.archive.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.archive.outputs.artifact-digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python registrar_captura.py "$RUNNER_TEMP/captura-lag.json"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add ultimo_id.txt capturas_lag.jsonl
+          git commit -m "Registrar lote cifrado de Telegram"
+          git push origin HEAD:main
