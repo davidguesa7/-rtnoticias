@@ -1,0 +1,85 @@
+name: Telegram one-time original-forward pilot
+on:
+  push:
+    branches: [prueba-reenvio-privado]
+    paths: ['.github/workflows/telegram-bot-forward-pilot.yml']
+permissions: {}
+concurrency:
+  group: telegram-one-time-forward-pilot
+jobs:
+  pilot:
+    if: github.repository == 'davidguesa7/-rtnoticias' && github.run_attempt == 1 && github.event.before == '2dc46638e783bc4ed60810a9480cd0d4c02da29a' && github.event.created == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Install Telegram client
+        run: python3 -m pip install 'Telethon==1.42.0' --disable-pip-version-check --quiet
+      - name: Forward at most one original to the verified private chat
+        shell: bash
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+          RT_BOT_TOKEN: ${{ secrets.RT_BOT_TOKEN }}
+          RT_PRIVATE_CHAT_ID: ${{ secrets.RT_PRIVATE_CHAT_ID }}
+        run: |
+          python3 - <<'PY'
+          import asyncio, os, re
+          from telethon import TelegramClient, functions, types
+          from telethon.errors import RPCError
+          from telethon.sessions import MemorySession
+
+          async def main():
+              key, app_id, app_hash, chat = [os.getenv(k, '') for k in ('RT_BOT_TOKEN', 'TG_API_ID', 'TG_API_HASH', 'RT_PRIVATE_CHAT_ID')]
+              if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', key) or not app_id.isdigit() or not app_hash or not re.fullmatch(r'[1-9][0-9]*', chat):
+                  print('PILOT_MISSING_CONFIGURATION')
+                  return
+              cid = int(chat)
+              client = TelegramClient(MemorySession(), int(app_id), app_hash, connection_retries=1, request_retries=2, flood_sleep_threshold=0)
+              phase = 'AUTH'
+              try:
+                  await client.start(bot_token=key)
+                  me = await client.get_me()
+                  if not me.bot or (me.username or '').lower() != 'luisguesa7bot':
+                      print('PILOT_WRONG_BOT')
+                      return
+                  phase = 'DESTINATION'
+                  users = await client(functions.users.GetUsersRequest([types.InputUser(cid, 0)]))
+                  user = next((u for u in users if isinstance(u, types.User) and u.id == cid and not u.bot and not u.deleted), None)
+                  if user is None:
+                      print('PILOT_DESTINATION_UNVERIFIED')
+                      return
+                  dest = types.InputPeerUser(cid, user.access_hash or 0)
+                  phase = 'SOURCE'
+                  resolved = await client(functions.contacts.ResolveUsernameRequest(username='rtnoticias'))
+                  source = next((c for c in resolved.chats if isinstance(c, types.Channel) and (c.username or '').lower() == 'rtnoticias'), None)
+                  if source is None or source.noforwards or source.restricted:
+                      print('PILOT_SOURCE_UNAVAILABLE_OR_RESTRICTED')
+                      return
+                  peer = types.InputPeerChannel(source.id, source.access_hash)
+                  channel = types.InputChannel(source.id, source.access_hash)
+                  candidates = (147594, 147582)
+                  data = await client(functions.channels.GetMessagesRequest(channel, [types.InputMessageID(p) for p in candidates]))
+                  eligible = {m.id for m in data.messages if isinstance(m, types.Message) and not m.noforwards and not m.grouped_id}
+                  selected = next((p for p in candidates if p in eligible), None)
+                  if selected is None:
+                      print('PILOT_NO_ELIGIBLE_SAMPLE')
+                      return
+                  phase = 'SEND'
+                  out = await client(functions.messages.ForwardMessagesRequest(from_peer=peer, id=[selected], random_id=[4080186936270175007], to_peer=dest, drop_author=False, drop_media_captions=False))
+                  for update in getattr(out, 'updates', []):
+                      message = getattr(update, 'message', None)
+                      fwd = getattr(message, 'fwd_from', None)
+                      forwarded_from = getattr(fwd, 'from_id', None)
+                      if isinstance(message, types.Message) and isinstance(message.peer_id, types.PeerUser) and message.peer_id.user_id == cid and isinstance(forwarded_from, types.PeerChannel) and forwarded_from.channel_id == source.id and fwd.channel_post == selected:
+                          print('PILOT_NATIVE_FORWARD_CONFIRMED_' + str(selected))
+                          return
+                  print('PILOT_RECEIPT_UNCERTAIN_NO_RETRY')
+              except RPCError as err:
+                  print('PILOT_TELEGRAM_' + phase + '_' + type(err).__name__)
+              except Exception as err:
+                  print('PILOT_ERROR_' + phase + '_' + type(err).__name__)
+              finally:
+                  await client.disconnect()
+
+          asyncio.run(main())
+          PY
