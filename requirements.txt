@@ -1,4 +1,1 @@
-telethon
-google-genai
-requests
-beautifulsoup4
+Telethon>=1.40,<2
