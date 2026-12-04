@@ -1,9 +1,13 @@
 {
   "schema": 1,
-  "mode": "dry_run",
+  "mode": "live",
   "edition": "2026-12-03",
   "source": "rtnoticias",
   "after_id": 147636,
-  "through_id": 147636,
-  "groups": []
+  "through_id": 147676,
+  "groups": [
+    [
+      147676
+    ]
+  ]
 }
