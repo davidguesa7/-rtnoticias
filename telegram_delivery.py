@@ -55,6 +55,40 @@ def delivery_key(token, cid, mid):
 def log(status, ids=()):
     print(status + (" " + ",".join(map(str, ids)) if ids else ""), flush=True)
 
+def verified_forward(updates, random_to_source, cid, channel_id, group, types):
+    mappings = {}
+    usable = {}
+    for update in updates:
+        if isinstance(update, types.UpdateMessageID) and update.random_id in random_to_source:
+            source_id = random_to_source[update.random_id]
+            if update.id in mappings and mappings[update.id] != source_id:
+                return False
+            mappings[update.id] = source_id
+        msg = getattr(update, "message", None)
+        if (isinstance(msg, types.Message) and isinstance(msg.peer_id, types.PeerUser)
+                and msg.peer_id.user_id == cid and isinstance(msg.fwd_from, types.MessageFwdHeader)):
+            usable[msg.id] = msg
+
+    receipts = {}
+    for msg_id, msg in usable.items():
+        header = msg.fwd_from
+        direct = header.channel_post if (isinstance(header.from_id, types.PeerChannel)
+                                         and header.from_id.channel_id == channel_id) else None
+        mapped = mappings.get(msg_id)
+        if mapped is not None and direct is not None and direct != mapped:
+            return False
+        source_id = mapped if mapped is not None else direct
+        if source_id in group:
+            if source_id in receipts:
+                return False
+            receipts[source_id] = msg
+    if set(receipts) != set(group):
+        return False
+    if len(group) == 1:
+        return receipts[group[0]].grouped_id is None
+    album_ids = {m.grouped_id for m in receipts.values()}
+    return len(album_ids) == 1 and None not in album_ids
+
 async def worker(p):
     from telethon import TelegramClient, functions, types
     from telethon.errors import RPCError, FloodWaitError
@@ -102,7 +136,8 @@ async def worker(p):
                 log("RT_SKIP_ALBUM_MISMATCH", group)
                 continue
             phase = "SEND"
-            request = functions.messages.ForwardMessagesRequest(from_peer=peer, id=group, random_id=[delivery_key(token, cid, i) for i in group], to_peer=dest, drop_author=False, drop_media_captions=False)
+            keys = [delivery_key(token, cid, i) for i in group]
+            request = functions.messages.ForwardMessagesRequest(from_peer=peer, id=group, random_id=keys, to_peer=dest, drop_author=False, drop_media_captions=False)
             log("RT_ATTEMPT", group)
             try:
                 out = await asyncio.wait_for(client(request), 45)
@@ -117,15 +152,7 @@ async def worker(p):
                     log("RT_SKIP_SERVER_REFUSAL", group)
                     continue
                 raise
-            verified = set()
-            delivered_group_ids = set()
-            for item in getattr(out, "updates", []):
-                m = getattr(item, "message", None)
-                f = getattr(m, "fwd_from", None)
-                if isinstance(m, types.Message) and isinstance(m.peer_id, types.PeerUser) and m.peer_id.user_id == cid and isinstance(getattr(f, "from_id", None), types.PeerChannel) and f.from_id.channel_id == source.id and f.channel_post in group:
-                    verified.add(f.channel_post)
-                    delivered_group_ids.add(m.grouped_id)
-            if verified != set(group) or (len(group) > 1 and (len(delivered_group_ids) != 1 or None in delivered_group_ids)):
+            if not verified_forward(getattr(out, "updates", ()), dict(zip(keys, group)), cid, source.id, group, types):
                 log("RT_STOP_UNCERTAIN_NO_RETRY", group)
                 return 4
             log("RT_FORWARDED", group)
@@ -151,6 +178,31 @@ def selftest():
             raise AssertionError("invalid manifest accepted")
     assert delivery_key("mock", 121, BASE+1) == delivery_key("mock", 121, BASE+1)
     assert delivery_key("mock", 121, BASE+1) != delivery_key("mock", 121, BASE+2)
+    from types import SimpleNamespace as N
+    class Message(N): pass
+    class PeerUser(N): pass
+    class PeerChannel(N): pass
+    class MessageFwdHeader(N): pass
+    class UpdateMessageID(N): pass
+    types = N(Message=Message, PeerUser=PeerUser, PeerChannel=PeerChannel,
+              MessageFwdHeader=MessageFwdHeader, UpdateMessageID=UpdateMessageID)
+    def update(mid, post, channel=9, user=12, album=None, forwarded=True):
+        fwd = MessageFwdHeader(from_id=PeerChannel(channel_id=channel), channel_post=post) if forwarded else None
+        return N(message=Message(id=mid, peer_id=PeerUser(user_id=user), fwd_from=fwd, grouped_id=album))
+    m = UpdateMessageID(random_id=101, id=71)
+    m2 = UpdateMessageID(random_id=102, id=72)
+    assert verified_forward([update(71, 42)], {101: 42}, 12, 9, [42], types)
+    assert verified_forward([m, update(71, 213, channel=23)], {101: 42}, 12, 9, [42], types)
+    assert not verified_forward([update(71, 213, channel=23)], {101: 42}, 12, 9, [42], types)
+    assert not verified_forward([m, update(71, 43)], {101: 42}, 12, 9, [42], types)
+    assert not verified_forward([m, update(71, 42, user=13)], {101: 42}, 12, 9, [42], types)
+    assert not verified_forward([m, update(71, 42, forwarded=False)], {101: 42}, 12, 9, [42], types)
+    assert not verified_forward([m], {101: 42}, 12, 9, [42], types)
+    first, second = update(71, 42, album=6), update(72, 55, channel=23, album=6)
+    assert verified_forward([m, m2, first, second], {101: 42, 102: 43}, 12, 9, [42, 43], types)
+    assert not verified_forward([m, m2, first, second], {101: 42, 102: 43}, 12, 9, [42], types)
+    second.message.grouped_id = 7
+    assert not verified_forward([m, m2, first, second], {101: 42, 102: 43}, 12, 9, [42, 43], types)
     log("RT_SELFTEST_PASSED")
 
 if __name__ == "__main__":
