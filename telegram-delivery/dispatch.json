@@ -3,15 +3,9 @@
   "mode": "live",
   "edition": "2026-12-04",
   "source": "rtnoticias",
-  "after_id": 147639,
+  "after_id": 147641,
   "through_id": 147764,
   "groups": [
-    [
-      147640
-    ],
-    [
-      147641
-    ],
     [
       147642
     ],
